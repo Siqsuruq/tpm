@@ -29,6 +29,9 @@ namespace eval tpm {
                     return -code error "Failed to fetch package list from $listUrl: $detail"
                 }
 
+                if {[::http::ncode $token] != 200} {
+                    error "Failed to fetch package list from $listUrl: [::http::code $token]"
+                }
                 set body [::http::data $token]
 
                 ::http::cleanup $token

@@ -7,6 +7,7 @@ close $ch
 set auto_path [concat [dict get $request paths] $auto_path]
 foreach path [dict get $request module_paths] {::tcl::tm::path add $path}
 set missing {}
+set loadedRequirements {}
 rename ::package ::original_package
 proc ::package {args} {
     if {[catch {::original_package {*}$args} value options]} {
@@ -22,10 +23,12 @@ proc ::package {args} {
         [llength [info commands ::winfo]] && [::winfo exists .]} {
         ::wm withdraw .
     }
+    if {[lindex $args 0] eq "require"} {lappend ::loadedRequirements [lrange $args 1 end]}
     return $value
 }
 set requireArgs [dict get $request require]
-proc prepare_target {paths name} {
+proc prepare_target {paths requirement selectLatest} {
+    set name [lindex $requirement [expr {[lindex $requirement 0] eq "-exact" ? 1 : 0}]]
     # Register the target archive first, so its actual exported version is
     # checked even if repository metadata is wrong or another version exists.
     foreach dir $paths {
@@ -37,6 +40,7 @@ proc prepare_target {paths name} {
             }
         }
     }
+    if {!$selectLatest} {return $requirement}
     set latest ""
     foreach version [package versions $name] {
         if {$latest eq "" || [package vcompare $version $latest] > 0} {set latest $version}
@@ -46,7 +50,9 @@ proc prepare_target {paths name} {
 }
 if {[catch {
     if {[dict exists $request target_paths] && [llength [dict get $request target_paths]]} {
-        set requireArgs [prepare_target [dict get $request target_paths] [lindex $requireArgs 0]]
+        set selectLatest 1
+        if {[dict exists $request discover_version]} {set selectLatest [dict get $request discover_version]}
+        set requireArgs [prepare_target [dict get $request target_paths] $requireArgs $selectLatest]
     }
     package require {*}$requireArgs
 } value options]} {
@@ -81,7 +87,7 @@ if {[catch {
         }
     }
 } else {
-    set result [dict create status ok version $value]
+    set result [dict create status ok version $value requirements [lsort -unique $loadedRequirements]]
 }
 set ch [open $resultFile w]
 puts $ch $result

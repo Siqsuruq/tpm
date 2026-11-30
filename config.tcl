@@ -2,7 +2,7 @@ namespace eval tpm {
     nx::Object create config {
         :object property {basedir:substdefault {[file dirname [file normalize [info script]]]}}
         :object property {default_repo_url "https://tclrepo.daidze.org/api/v2"}
-        :object property {tpm_version ""}
+        :object property {tpm_version "unknown"}
         :object property {tpm_path:substdefault {[file dirname [file normalize [info script]]]}}
         :object property {config_path ""}
         :object property {install_path ""}
@@ -10,8 +10,22 @@ namespace eval tpm {
         :public object method init {} {
             set :config_path [file join ${:basedir} var config.ini]
             :read_config
+            :read_version
             :init_package_paths
 			:init_custom_package_path
+        }
+
+        :object method read_version {} {
+            set path [file join ${:basedir} version]
+            set :tpm_version "unknown"
+            try {
+                set channel [open $path r]
+                try {set version [string trim [read $channel]]} finally {close $channel}
+                if {$version eq ""} {error "Version file is empty: $path"}
+                set :tpm_version $version
+            } on error {message} {
+                puts stderr "Failed to read TPM version: $message"
+            }
         }
 
         :object method read_config {} {
@@ -19,7 +33,6 @@ namespace eval tpm {
             try {
                 set f [::ini::open ${:config_path} r]
                 set :default_repo_url [::ini::value $f "repository" "default_repo_url"]
-                set :tpm_version [::ini::value $f "tpm" "version"]
                 set :install_path [::ini::value $f "custom_packages" "install_path"]
             } on error {errMsg} {
                 puts "Failed to load config: $errMsg"

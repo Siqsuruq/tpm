@@ -2,6 +2,10 @@
 
 TPM is a cross-platform command-line utility to download and install packages from the Tcl Public Repository.
 
+TPM reads its displayed version from the plain text `version` file beside
+`main.tcl`. Update that file manually with a version number, such as `1.0.1`,
+and restart TPM. The version is no longer stored in `var/config.ini`.
+
 > **TPM is written entirely in Tcl using the NX object system and requires no external binaries.**
 
 ---
@@ -93,6 +97,14 @@ force alone does not select all versions. If the same version is installed in
 multiple locations, `--version` selects all matching locations; the numbered
 prompt lets you choose one location.
 
+Deletion also checks recorded dependency requirements. If removing the selected
+installations would leave another package without a compatible dependency, TPM
+lists the affected packages and asks `y/N` before deleting. A remaining compatible
+version avoids the warning; an incompatible version does not. `--force` does not
+skip this confirmation. Requirements are recorded during new installs and
+reinstalls; older manifests can only be checked when they contain dependency
+metadata. Packages without manifests have no recorded reverse dependencies.
+
 `update <package>` installs only when the repository has a newer version;
 `install <package>` skips packages already installed; use `--force` to reinstall
 or `update` to check for a newer version. New installations select the latest
@@ -112,6 +124,12 @@ downloaded recursively, selecting versions compatible with the requested Tcl
 version requirement (including `-exact`). Existing loadable dependencies are
 reused. TPM validates the staged packages before copying them into the install
 directory and records every downloaded dependency in its own manifest.
+The copy and manifest-write phase backs up overwritten files and tracks new files
+and directories across all staged packages. If a write fails, TPM restores the
+old files and manifests and removes new ones. Manifests are replaced with an
+atomic rename. This handles runtime installation errors, not process termination
+or power loss. If restoration itself fails, TPM retains the backups and recovery
+map and reports their paths.
 The probe loads the version registered by the target archive. If that differs
 from the repository's version, TPM reports the mismatch and retains the
 original metadata as `repository_version` in the manifest.
@@ -122,8 +140,13 @@ When a loader catches missing-package errors and names those packages in its
 final error (for example, `twapi` or `cffi` on Windows), TPM tries an available
 candidate and probes again. This is inferred from the diagnostic and the
 recorded require calls; unrelated optional missing packages are ignored.
-Repository package names must match their Tcl package registrations; TPM does
-not infer which differently named distribution provides a missing package.
+An exact repository package name is preferred for dependencies. If no compatible
+entry exists for a namespaced name such as `struct::list`, TPM tries its parent
+distribution (`struct`), starting with the closest namespace prefix. It checks
+the requested component's version in the staged archive, independently of the
+distribution version. Arbitrary aliases without a shared namespace prefix are
+not inferred. The latest parent distribution is tried; TPM does not search older
+distribution releases if that archive lacks a compatible component.
 
 Repository package records may optionally include a `dependencies` list of
 dictionaries with `name`, optional `version`, and optional boolean `exact`:

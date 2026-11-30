@@ -8,6 +8,9 @@ namespace eval tpm {
         :variable active {}
         :variable staged_paths {}
         :variable stage_root ""
+        :variable transaction_files {}
+        :variable transaction_dirs {}
+        :variable rollback_failed 0
 
         :method init {} {
         }
@@ -34,27 +37,18 @@ namespace eval tpm {
             set :plans {}
             set :active {}
             set :staged_paths {}
+            set :rollback_failed 0
             try {
                 :stage_package $pkg $force
-                # All probes and ownership checks pass before writing installed files.
+                :commit_plans
                 foreach plan ${:plans} {
-                    set dest [dict get $plan install_root]
-                    foreach entry [dict get $plan files] {
-                        set source [file join [dict get $plan stage] $entry]
-                        set target [file join $dest $entry]
-                        if {[file isdirectory $source]} {file mkdir $target; continue}
-                        file mkdir [file dirname $target]
-                        file copy -force -- $source $target
-                    }
-                    dict unset plan stage
-                    :save_manifest $plan
                     :cputs_multi [list green "Installed " yellow [dict get $plan package_name] green " version " blue [dict get $plan version]]
                 }
                 ${:pkgdbObj} refresh
             } on error {message options} {
                 return -options $options $message
             } finally {
-                file delete -force -- $stage
+                if {!${:rollback_failed}} {file delete -force -- $stage}
                 set :stage_root ""
                 set :plans {}
                 set :active {}
@@ -62,7 +56,93 @@ namespace eval tpm {
             }
         }
 
-        :method stage_package {pkg force} {
+        :method transaction_mkdir {path} {
+            set missing {}
+            set current $path
+            while {![file exists $current]} {
+                lappend missing $current
+                set parent [file dirname $current]
+                if {$parent eq $current} {error "Unable to create directory: $path"}
+                set current $parent
+            }
+            foreach dir [lreverse $missing] {
+                file mkdir $dir
+                lappend :transaction_dirs $dir
+            }
+            if {![file isdirectory $path]} {error "Not a directory: $path"}
+        }
+
+        :method transaction_snapshot {path} {
+            set path [file normalize $path]
+            if {[dict exists ${:transaction_files} $path]} {return}
+            set backup ""
+            if {[file exists $path]} {
+                if {![file isfile $path] || [file type $path] eq "link"} {error "Cannot overwrite non-regular file: $path"}
+                set backup [file join ${:stage_root} rollback [dict size ${:transaction_files}]]
+                file mkdir [file dirname $backup]
+                file copy -- $path $backup
+            }
+            dict set :transaction_files $path $backup
+        }
+
+        :method copy_install_file {source target} {
+            file copy -force -- $source $target
+        }
+
+        :method commit_plans {} {
+            set :transaction_files {}
+            set :transaction_dirs {}
+            try {
+                foreach plan ${:plans} {
+                    foreach entry [dict get $plan files] {
+                        set source [file join [dict get $plan stage] $entry]
+                        set target [file normalize [file join [dict get $plan install_root] $entry]]
+                        if {[file isdirectory $source]} {:transaction_mkdir $target; continue}
+                        :transaction_mkdir [file dirname $target]
+                        :transaction_snapshot $target
+                        :copy_install_file $source $target
+                    }
+                    :transaction_mkdir [${:pkgdbObj} get_manifest_dir]
+                    :transaction_snapshot [:manifest_path $plan]
+                    dict unset plan stage
+                    :save_manifest $plan
+                }
+            } on error {message options} {
+                set failures {}
+                foreach path [lreverse [dict keys ${:transaction_files}]] {
+                    set backup [dict get ${:transaction_files} $path]
+                    if {[catch {
+                        if {$backup eq ""} {
+                            file delete -- $path
+                        } else {
+                            file copy -force -- $backup $path
+                        }
+                    } detail]} {lappend failures "$path: $detail"}
+                }
+                foreach dir [lreverse ${:transaction_dirs}] {
+                    if {[catch {file delete -- $dir} detail]} {lappend failures "$dir: $detail"}
+                }
+                if {[llength $failures]} {
+                    set :rollback_failed 1
+                    append message ". Rollback incomplete: [join $failures {; }]. Backups retained in ${:stage_root}/rollback"
+                    set recovery [file join ${:stage_root} rollback-recovery.tpm]
+                    if {[catch {
+                        set channel [open $recovery w]
+                        try {puts $channel [dict create files ${:transaction_files} directories ${:transaction_dirs}]} finally {close $channel}
+                    } recoveryError]} {
+                        append message ". Could not save recovery map: $recoveryError"
+                    } else {append message ". Recovery map: $recovery"}
+                } else {
+                    append message ". Installation rolled back."
+                }
+                return -options $options $message
+            } finally {
+                set :transaction_files {}
+                set :transaction_dirs {}
+            }
+        }
+
+        :method stage_package {pkg force {requirement {}}} {
             set pkgName [dict get $pkg package_name]
             if {[lsearch -exact ${:active} $pkgName] >= 0} {error "Dependency cycle involving $pkgName"}
             foreach plan ${:plans} {
@@ -160,8 +240,14 @@ namespace eval tpm {
                 set stage [file join ${:stage_root} [llength ${:staged_paths}]]
                 :extract_zip_to $temp_file $stage
                 lappend :staged_paths $stage
-                set loaded_version [:resolve_dependencies $pkg $force $stage]
-                if {[package vcompare $loaded_version [dict get $pkg version]] != 0} {
+                set validation [:resolve_dependencies $pkg $force $stage $requirement]
+                set loaded_version [dict get $validation version]
+                dict set pkg dependency_requirements [dict get $validation requirements]
+                if {$requirement ne ""} {
+                    set providedName [lindex $requirement [expr {[lindex $requirement 0] eq "-exact" ? 1 : 0}]]
+                    dict set pkg validated_provides $providedName $loaded_version
+                }
+                if {$requirement eq "" && [package vcompare $loaded_version [dict get $pkg version]] != 0} {
                     dict set pkg repository_version [dict get $pkg version]
                     dict set pkg version $loaded_version
                     :cputs_multi [list yellow "Repository version differs from archive for $pkgName; using registered version $loaded_version."]
@@ -179,7 +265,8 @@ namespace eval tpm {
             set :active [lrange ${:active} 0 end-1]
         }
 
-        :method resolve_dependencies {pkg force stage} {
+        :method resolve_dependencies {pkg force stage {targetRequirement {}}} {
+            set recorded {}
             if {[dict exists $pkg dependencies]} {
                 foreach dependency [dict get $pkg dependencies] {
                     set args [list [dict get $dependency name]]
@@ -188,7 +275,11 @@ namespace eval tpm {
                     set seen {}
                     while {1} {
                         set result [:probe_package $args]
-                        if {[dict get $result status] eq "ok"} {break}
+                        if {[dict get $result status] eq "ok"} {
+                            lappend recorded $args
+                            lappend recorded {*}[dict get $result requirements]
+                            break
+                        }
                         if {[dict get $result status] eq "alternatives"} {
                             set missing [:resolve_alternative $result $seen $force]
                             lappend seen $missing
@@ -206,9 +297,17 @@ namespace eval tpm {
             }
             set seen {}
             for {set attempt 0} {$attempt < 64} {incr attempt} {
-                set result [:probe_package [list [dict get $pkg package_name]] $stage]
+                if {$targetRequirement eq ""} {
+                    set result [:probe_package [list [dict get $pkg package_name]] $stage]
+                } else {
+                    set result [:probe_package $targetRequirement $stage 0]
+                }
                 switch -- [dict get $result status] {
-                    ok {return [dict get $result version]}
+                    ok {
+                        lappend recorded {*}[dict get $result requirements]
+                        dict set result requirements [lsort -unique $recorded]
+                        return $result
+                    }
                     error {error "Package [dict get $pkg package_name] failed to load: [dict get $result message]"}
                     alternatives {
                         set requirement [:resolve_alternative $result $seen $force]
@@ -244,6 +343,7 @@ namespace eval tpm {
         }
 
         :method resolve_requirement {requirement force} {
+            set originalRequirement $requirement
             set exact [expr {[lindex $requirement 0] eq "-exact"}]
             if {$exact} {set requirement [lrange $requirement 1 end]}
             set name [lindex $requirement 0]
@@ -252,11 +352,20 @@ namespace eval tpm {
             if {[lsearch -exact ${:active} $name] >= 0} {error "Dependency cycle: [join ${:active} { -> }] -> $name"}
             set dependency [${:pkgdbObj} find_remote_dependency $name [lrange $requirement 1 end] $exact]
             if {$dependency eq ""} {error "No compatible repository package for dependency: $requirement"}
+            set provider [dict get $dependency package_name]
+            if {$provider ne $name && [lsearch -exact ${:active} $provider] >= 0} {
+                error "Distribution $provider does not provide a compatible package for: $originalRequirement"
+            }
             :cputs_multi [list green "Resolving dependency " yellow $name green " version " blue [dict get $dependency version]]
-            :stage_package $dependency $force
+            if {[dict get $dependency package_name] eq $name} {
+                :stage_package $dependency $force
+            } else {
+                :cputs_multi [list green "Provided package " yellow $name green " is being checked in distribution " yellow [dict get $dependency package_name]]
+                :stage_package $dependency $force $originalRequirement
+            }
         }
 
-        :method probe_package {requirement {target_stage ""}} {
+        :method probe_package {requirement {target_stage ""} {discover_version 1}} {
             set dirs {}
             set target_dirs {}
             set queue ${:staged_paths}
@@ -271,6 +380,7 @@ namespace eval tpm {
             set paths [concat $dirs [$system get_package_paths]]
             set request [dict create paths $paths module_paths ${:staged_paths} require $requirement]
             dict set request target_paths $target_dirs
+            dict set request discover_version $discover_version
             set channel [file tempfile requestFile]
             puts $channel $request
             close $channel
@@ -364,6 +474,13 @@ namespace eval tpm {
             }
         }
 
+        :method confirm_dependency_deletion {} {
+            puts -nonewline "Continue deleting and break these dependencies? \[y/N\]: "
+            flush stdout
+            if {[gets stdin answer] < 0} {return 0}
+            return [expr {[string tolower [string trim $answer]] in {y yes}}]
+        }
+
         :public method uninstall {pkgName {force 0} {version ""} {all 0}} {
             if {$all && $version ne ""} {error "Use either --version or --all"}
             set pkgs [${:pkgdbObj} get_installed_packages_by_name $pkgName]
@@ -394,6 +511,17 @@ namespace eval tpm {
                 }
                 if {![dict get $pkg managed] && !$force} {
                     :cputs_multi [list red "System package $pkgName requires --force (-f) to delete."]
+                    return
+                }
+            }
+            set dependents [${:pkgdbObj} get_deletion_dependents $pkgs]
+            if {[llength $dependents]} {
+                :cputs_multi [list yellow "Warning: deletion would break recorded dependencies:"]
+                foreach dependent $dependents {
+                    :cputs_multi [list yellow "  [dict get $dependent name] [dict get $dependent version] requires [dict get $dependent requirement]"]
+                }
+                if {![:confirm_dependency_deletion]} {
+                    :cputs_multi [list green "Deletion cancelled."]
                     return
                 }
             }
@@ -436,18 +564,27 @@ namespace eval tpm {
             }
         }
 
+        :method manifest_path {manifest} {
+            set uuid [dict get $manifest uuid_pkg_version]
+            if {$uuid eq "" || [file tail $uuid] ne $uuid || [file pathtype $uuid] ne "relative"} {error "Invalid package version identifier: $uuid"}
+            return [file join [${:pkgdbObj} get_manifest_dir] "${uuid}.tpm"]
+        }
+
         :method save_manifest {manifest} {
             set dir [${:pkgdbObj} get_manifest_dir]
             if {![file isdirectory $dir]} {
                 file mkdir $dir
             }
-            set uuid [dict get $manifest uuid_pkg_version]
-            set path [file join $dir "${uuid}.tpm"]
-            set f [open $path w]
+            set path [:manifest_path $manifest]
+            set f [file tempfile temporary [file join $dir .manifest-]]
             try {
                 puts $f $manifest
-            } finally {
                 close $f
+                set f ""
+                file rename -force -- $temporary $path
+            } finally {
+                if {$f ne ""} {close $f}
+                file delete -force -- $temporary
             }
             return $path
         }

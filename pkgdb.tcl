@@ -61,7 +61,18 @@ namespace eval tpm {
                     set latest $pkg
                 }
             }
-            return $latest
+            if {$latest ne ""} {return $latest}
+            # Namespace components often ship in their parent distribution,
+            # e.g. struct::list 1.9 inside struct 2.2. Never compare the
+            # component requirement with the distribution's version.
+            set parent $name
+            while {[set separator [string last :: $parent]] >= 0} {
+                set parent [string range $parent 0 [expr {$separator - 1}]]
+                if {$parent eq ""} {break}
+                set candidate [:find_remote_latest $parent]
+                if {$candidate ne ""} {return $candidate}
+            }
+            return ""
         }
 
         # Check local installed packages against the remote repository and return
@@ -330,6 +341,62 @@ namespace eval tpm {
         :public method get_manifest_dir {} {
 			return [file join [::tpm::config cget -tpm_path] var installed]
 		}
+
+        :method path_within {path root} {
+            set pathParts [file split [file normalize $path]]
+            set rootParts [file split [file normalize $root]]
+            if {[llength $pathParts] < [llength $rootParts]} {return 0}
+            return [:paths_equal [file join {*}[lrange $pathParts 0 [expr {[llength $rootParts] - 1}]]] $root]
+        }
+
+        :method requirement_available {requirement units} {
+            set exact [expr {[lindex $requirement 0] eq "-exact"}]
+            if {$exact} {set requirement [lrange $requirement 1 end]}
+            set name [lindex $requirement 0]
+            set versions [lrange $requirement 1 end]
+            foreach unit $units {
+                foreach provided [dict get $unit provides] {
+                    if {[dict get $provided name] ne $name} {continue}
+                    set version [dict get $provided version]
+                    if {$exact} {
+                        if {[package vcompare $version [lindex $versions 0]] == 0} {return 1}
+                    } elseif {![llength $versions] || [package vsatisfies $version {*}$versions]} {return 1}
+                }
+            }
+            return 0
+        }
+
+        :public method get_deletion_dependents {selected} {
+            set remaining {}
+            foreach unit ${:installed_pkgs} {
+                set removed 0
+                foreach target $selected {
+                    if {[:path_within [dict get $unit path] [dict get $target path]]} {set removed 1; break}
+                }
+                if {!$removed} {lappend remaining $unit}
+            }
+            set warnings {}
+            foreach unit $remaining {
+                set manifest [dict get $unit manifest]
+                set requirements {}
+                if {[dict exists $manifest dependency_requirements]} {
+                    set requirements [dict get $manifest dependency_requirements]
+                } elseif {[dict exists $manifest dependencies]} {
+                    foreach dep [dict get $manifest dependencies] {
+                        set args [list [dict get $dep name]]
+                        if {[dict exists $dep version]} {lappend args [dict get $dep version]}
+                        if {[dict exists $dep exact] && [dict get $dep exact]} {set args [linsert $args 0 -exact]}
+                        lappend requirements $args
+                    }
+                }
+                foreach requirement $requirements {
+                    if {[:requirement_available $requirement ${:installed_pkgs}] && ![:requirement_available $requirement $remaining]} {
+                        lappend warnings [dict create name [dict get $unit name] version [dict get $unit version] requirement $requirement]
+                    }
+                }
+            }
+            return [lsort -unique $warnings]
+        }
 
 		:method load_manifests {} {
 			set result {}
