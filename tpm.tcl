@@ -36,4 +36,7 @@ foreach file {config.tcl helper.tcl pkgParser.tcl system.tcl net.tcl installer.t
 }
 
 set app [::tpm::app new]
+if {[llength $argv]} {
+    exit [$app run_command $argv]
+}
 $app start

@@ -3,7 +3,7 @@
 TPM is a cross-platform command-line utility to download and install packages from the Tcl Public Repository.
 
 TPM reads its displayed version from the plain text `version` file beside
-`main.tcl`. Update that file manually with a version number, such as `1.0.1`,
+`tpm.tcl`. Update that file manually with a version number, such as `2.0.0`,
 and restart TPM. The version is no longer stored in `var/config.ini`.
 
 > **TPM is written entirely in Tcl using the NX object system and requires no external binaries.**
@@ -36,6 +36,9 @@ and restart TPM. The version is no longer stored in `var/config.ini`.
 
 ## 🚀 How to Use
 
+Starting with TPM 2.0.0, the entry point is `tpm.tcl`. Update scripts and
+aliases that invoke `main.tcl` to use `tpm.tcl`.
+
 1. **Clone this repo** or download it
 
 ```bash
@@ -48,7 +51,7 @@ fossil open ../tpm.fossil
 2. Run the TPM shell:
 
 ```bash
-tclsh main.tcl
+tclsh tpm.tcl
 ```
 
 3. Use interactive commands:
@@ -64,6 +67,17 @@ tclsh main.tcl
 > delete nats
 > exit
 ```
+
+To install packages directly from your terminal, pass their names after
+`install`:
+
+```bash
+./tpm.tcl install tablelist wcb docker
+```
+
+TPM attempts each package in order and exits with status 1 if any install
+fails. Add `--force` (or `-f`) to apply it to every package in the command.
+Use `tclsh9.0 tpm.tcl install ...` to select a specific Tcl interpreter.
 
 ![TPM Interactive Commands: help](https://code.cloudz.cv/tpm/raw/67358872f7cfaf46a6024972597439c3e6e38abe3c8d50cfa9740df6cee2c344?m=image/png)
 
@@ -180,7 +194,7 @@ Example of permissions issue:
 
 ## 📂 Folder Structure
 ```bash
-main.tcl            # Entry point
+tpm.tcl             # Entry point
 app.tcl             # CLI application logic
 pkgdb.tcl           # Local/remote package metadata manager
 installer.tcl       # Download + install logic

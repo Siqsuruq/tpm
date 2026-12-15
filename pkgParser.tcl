@@ -86,8 +86,9 @@ namespace eval tpm {
 						dict set before [list $pkg $ver] $script
 					}
 				}
-				# Execute this pkgIndex.
-				interp eval $slave [list source $indexfile]
+				# Keep registrations made before an optional part of the index fails.
+				set failed [catch {interp eval $slave [list source $indexfile]} errMsg]
+				set registered 0
 				# Only collect registrations added/changed by this pkgIndex.
 				foreach pkg [interp eval $slave {package names}] {
 					foreach ver [interp eval $slave [list package versions $pkg]] {
@@ -102,7 +103,11 @@ namespace eval tpm {
 							}
 						}
 						:add_package $pkg $ver $pkgdir $indexfile pkgIndex
+						set registered 1
 					}
+				}
+				if {$failed && !$registered} {
+					puts "Warning: failed to parse pkgIndex '$indexfile': $errMsg"
 				}
 			} on error {errMsg} {
 				puts "Warning: failed to parse pkgIndex '$indexfile': $errMsg"

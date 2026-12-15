@@ -28,9 +28,11 @@ proc ::package {args} {
 }
 set requireArgs [dict get $request require]
 proc prepare_target {paths requirement selectLatest} {
-    set name [lindex $requirement [expr {[lindex $requirement 0] eq "-exact" ? 1 : 0}]]
-    # Register the target archive first, so its actual exported version is
-    # checked even if repository metadata is wrong or another version exists.
+    set exact [expr {[lindex $requirement 0] eq "-exact"}]
+    set name [lindex $requirement $exact]
+    set constraints [lrange $requirement [expr {$exact + 1}] end]
+    # Stop once a staged index registers the target. Helper indexes can then
+    # be discovered by Tcl after the target has initialized its dependencies.
     foreach dir $paths {
         set index [file join $dir pkgIndex.tcl]
         if {[file isfile $index]} {source $index}
@@ -39,14 +41,22 @@ proc prepare_target {paths requirement selectLatest} {
                 package ifneeded $name $version [list source $module]
             }
         }
+        set latest ""
+        foreach version [package versions $name] {
+            if {!$selectLatest} {
+                if {$exact && [package vcompare $version [lindex $constraints 0]] == 0} {
+                    return $requirement
+                }
+                if {!$exact && ($constraints eq "" || [package vsatisfies $version {*}$constraints])} {
+                    return $requirement
+                }
+            } elseif {$latest eq "" || [package vcompare $version $latest] > 0} {
+                set latest $version
+            }
+        }
+        if {$latest ne ""} {return [list -exact $name $latest]}
     }
-    if {!$selectLatest} {return $requirement}
-    set latest ""
-    foreach version [package versions $name] {
-        if {$latest eq "" || [package vcompare $version $latest] > 0} {set latest $version}
-    }
-    if {$latest eq ""} {return [list $name]}
-    return [list -exact $name $latest]
+    error "Staged archive does not register a matching version for: $requirement"
 }
 if {[catch {
     if {[dict exists $request target_paths] && [llength [dict get $request target_paths]]} {

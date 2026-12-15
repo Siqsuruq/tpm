@@ -34,6 +34,21 @@ namespace eval tpm {
             }
         }
 
+        :public method run_command {command} {
+            switch -- [lindex $command 0] {
+                install {return [:process_command $command]}
+                help - -h - --help {
+                    puts "Usage: tpm.tcl install <package> \[<package> ...\] \[--force|-f\]"
+                    puts "Run tpm.tcl without arguments to open the interactive shell."
+                    return 0
+                }
+                default {
+                    puts stderr "Unsupported command: [lindex $command 0]. Run tpm.tcl --help for usage."
+                    return 2
+                }
+            }
+        }
+
         :method process_command {line} {
             set cmd [lindex $line 0]
             set args [lrange $line 1 end]
@@ -95,15 +110,18 @@ namespace eval tpm {
                             lappend names $arg
                         }
                     }
-                    if {$invalid || [llength $names] != 1} {
-                        :cputs_multi [list green "Usage: " blue "$cmd <package> \[--force|-f\]"]
-                    } else {
-                        try {
-                            :${cmd}_package [lindex $names 0] $force
-                        } on error {message} {
-                            :show_error $message
+                    if {$invalid || ![llength $names] || ($cmd eq "update" && [llength $names] != 1)} {
+                        set packages [expr {$cmd eq "install" ? "<package> \[<package> ...\]" : "<package>"}]
+                        :cputs_multi [list green "Usage: " blue "$cmd $packages \[--force|-f\]"]
+                        return 2
+                    }
+                    set status 0
+                    foreach name $names {
+                        if {[:${cmd}_package $name $force]} {
+                            set status 1
                         }
                     }
+                    return $status
                 }
                 help {
                     :help
@@ -227,10 +245,12 @@ namespace eval tpm {
                 }
             } on error {message} {
                 :show_error $message 0
+                return 1
             } finally {
                 if {$inst ne ""} {$inst destroy}
                 :show_separator
             }
+            return 0
         }
 
 
@@ -242,7 +262,7 @@ namespace eval tpm {
 				{"installed" "List all locally installed packages"}
 				{"installed name(s)" "Show version info of a specific installed package(s)"}
 				{"available" "List packages in the remote repository"}
-				{"install name [-f|--force]" "Install latest repository version; force required for system packages"}
+				{"install name(s) [-f|--force]" "Install latest repository versions; force required for system packages"}
 				{"update name [-f|--force]" "Install a newer repository version; force required for system packages"}
 				{"updates" "Check installed packages for available updates"}
 				{"delete name [-f|--force]" "Delete package; force required for system packages"}
