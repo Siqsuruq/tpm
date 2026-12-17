@@ -81,18 +81,29 @@ Use `tclsh9.0 tpm.tcl install ...` to select a specific Tcl interpreter.
 
 ### Updating TPM
 
-In a Fossil checkout, run:
+From a TPM installation extracted from a release ZIP, run:
 
 ```bash
 ./tpm.tcl self-update --check
 ./tpm.tcl self-update
 ```
 
-Both commands pull from the checkout's configured Fossil remote and look for
-the highest `version-X.Y.Z` tag. `--check` reports the available version.
-Without it, TPM updates the checkout to the tagged release if it's newer.
-Commit or stash tracked changes before applying an update. This command
-requires Fossil on your PATH.
+`--check` looks up the highest `version-X.Y.Z` tag on the Fossil server over
+HTTPS. Without it, TPM downloads and applies the ZIP for a newer release
+using its bundled Tcl libraries.
+Your configuration and package records in `var/` stay in place. For a source
+checkout, use `fossil update version-X.Y.Z`.
+
+To publish an update, add and sync a single `version-X.Y.Z` tag. For example,
+when publishing 2.1.0 from the current check-in:
+
+```bash
+fossil tag add version-2.1.0 current
+fossil sync
+```
+
+The Fossil server generates the ZIP from that tag. Users only need Tcl and
+the TPM installation.
 
 ![TPM Interactive Commands: help](https://code.cloudz.cv/tpm/raw/67358872f7cfaf46a6024972597439c3e6e38abe3c8d50cfa9740df6cee2c344?m=image/png)
 
