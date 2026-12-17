@@ -1,6 +1,11 @@
 #!/usr/bin/env tclsh
-package require platform
 set here [file dirname [file normalize [info script]]]
+if {[lindex $argv 0] eq "self-update"} {
+    source [file join $here updater.tcl]
+    exit [::tpm::self_update $here [lrange $argv 1 end]]
+}
+
+package require platform
 set libs [file join $here libs]
 
 # Always load pure Tcl libraries and detect OS-specific libraries needed for TPM to run

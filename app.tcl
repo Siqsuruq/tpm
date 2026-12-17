@@ -39,6 +39,7 @@ namespace eval tpm {
                 install {return [:process_command $command]}
                 help - -h - --help {
                     puts "Usage: tpm.tcl install <package> \[<package> ...\] \[--force|-f\]"
+                    puts "       tpm.tcl self-update \[--check\]"
                     puts "Run tpm.tcl without arguments to open the interactive shell."
                     return 0
                 }

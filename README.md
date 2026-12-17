@@ -79,6 +79,21 @@ TPM attempts each package in order and exits with status 1 if any install
 fails. Add `--force` (or `-f`) to apply it to every package in the command.
 Use `tclsh9.0 tpm.tcl install ...` to select a specific Tcl interpreter.
 
+### Updating TPM
+
+In a Fossil checkout, run:
+
+```bash
+./tpm.tcl self-update --check
+./tpm.tcl self-update
+```
+
+Both commands pull from the checkout's configured Fossil remote and look for
+the highest `version-X.Y.Z` tag. `--check` reports the available version.
+Without it, TPM updates the checkout to the tagged release if it's newer.
+Commit or stash tracked changes before applying an update. This command
+requires Fossil on your PATH.
+
 ![TPM Interactive Commands: help](https://code.cloudz.cv/tpm/raw/67358872f7cfaf46a6024972597439c3e6e38abe3c8d50cfa9740df6cee2c344?m=image/png)
 
 `installed` shows an **Origin** column: `tpm` for packages recorded in TPM's
